@@ -1,0 +1,81 @@
+import streamlit as st
+import sqlite3
+import pandas as pd
+from datetime import date
+
+# Database Setup
+DB_FILE = 'dog_walking_biz.db'
+
+def init_db():
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute('CREATE TABLE IF NOT EXISTS clients (id INTEGER PRIMARY KEY, name TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS dogs (id INTEGER PRIMARY KEY, client_id INTEGER, name TEXT, notes TEXT)')
+    c.execute('CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, dog_id INTEGER, service TEXT, date TEXT, cost REAL)')
+    conn.commit()
+    conn.close()
+
+init_db()
+
+def calculate_cost(service, duration):
+    if service == "🐕 Dog Walking":
+        return 15.0 if duration <= 0.5 else 24.0
+    elif service == "🌳 Drop-in Visit":
+        if duration <= 0.5: return 13.0
+        elif duration <= 1.0: return 21.0
+        elif duration <= 1.5: return 28.0
+        elif duration <= 2.0: return 30.0
+        else: return 30.0 + ((duration - 2.0) * 10.0) # Your £10/hr rule
+    elif service == "☀️ Daycare": return 35.0
+    elif service == "🌙 Boarding": return 45.0
+    return 0.0
+
+st.set_page_config(page_title="Dog Walker Web", layout="centered")
+st.title("🐾 Dog Walker Web Manager")
+
+menu = st.sidebar.radio("Navigation", ["Clients & Dogs", "Log Activity", "Invoices"])
+conn = sqlite3.connect(DB_FILE)
+
+if menu == "Clients & Dogs":
+    st.header("Add a Client")
+    name = st.text_input("Owner Name")
+    dog_name = st.text_input("Dog Name")
+    notes = st.text_area("Dog Notes (Allergies, etc.)")
+    if st.button("Save"):
+        c = conn.cursor()
+        c.execute("INSERT INTO clients (name) VALUES (?)", (name,))
+        client_id = c.lastrowid
+        c.execute("INSERT INTO dogs (client_id, name, notes) VALUES (?, ?, ?)", (client_id, dog_name, notes))
+        conn.commit()
+        st.success("Saved!")
+
+elif menu == "Log Activity":
+    st.header("Record a Session")
+    dogs_df = pd.read_sql_query("SELECT dogs.id, dogs.name || ' (' || clients.name || ')' as label FROM dogs JOIN clients ON dogs.client_id = clients.id", conn)
+    if not dogs_df.empty:
+        selected_dog = st.selectbox("Which Dog?", dogs_df['label'])
+        dog_id = int(dogs_df[dogs_df['label'] == selected_dog]['id'].iloc[0])
+        service = st.selectbox("Service", ["🐕 Dog Walking", "🌳 Drop-in Visit", "☀️ Daycare", "🌙 Boarding"])
+        duration = st.number_input("Duration (Hours)", min_value=0.5, step=0.5, value=1.0)
+        cost = calculate_cost(service, duration)
+        st.write(f"**Cost: £{cost:.2f}**")
+        if st.button("Log Now"):
+            conn.execute("INSERT INTO logs (dog_id, service, date, cost) VALUES (?, ?, ?, ?)", (dog_id, service, date.today().isoformat(), cost))
+            conn.commit()
+            st.success("Logged!")
+
+elif menu == "Invoices":
+    st.header("Invoicing")
+    clients = pd.read_sql_query("SELECT * FROM clients", conn)
+    target_client = st.selectbox("Select Client", clients['name'])
+    start = st.date_input("From")
+    end = st.date_input("To")
+    query = """SELECT logs.date, dogs.name, logs.service, logs.cost FROM logs 
+               JOIN dogs ON logs.dog_id = dogs.id JOIN clients ON dogs.client_id = clients.id
+               WHERE clients.name = ? AND logs.date BETWEEN ? AND ?"""
+    df = pd.read_sql_query(query, conn, params=(target_client, start.isoformat(), end.isoformat()))
+    if not df.empty:
+        st.table(df)
+        st.write(f"### Total Balance: £{df['cost'].sum():.2f}")
+    else: st.info("No records found.")
+conn.close()
